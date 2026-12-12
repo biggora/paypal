@@ -15,14 +15,51 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Setup Node.js
+      - name: Setup Node.js for development tools
         uses: actions/setup-node@v6
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --engine-strict
 
       - name: Run unit tests
         run: npm test
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Build package
+        run: npm run build
+
+      - name: Pack built package
+        run: |
+          tarball="$(npm pack --silent --pack-destination "$RUNNER_TEMP")"
+          printf '%s\n' "SDK_TARBALL=$RUNNER_TEMP/$tarball" >> "$GITHUB_ENV"
+
+      - name: Setup Node.js for package consumers
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          package-manager-cache: false
+
+      - name: Smoke-test packed ESM and CommonJS exports on Node 20
+        run: |
+          consumer="$(mktemp -d "$RUNNER_TEMP/sdk-consumer.XXXXXX")"
+          peer_specs="$(node -e 'const { peerDependencies } = require("./package.json"); const { packages } = require("./package-lock.json"); console.log(Object.keys(peerDependencies).map(name => name + "@" + packages["node_modules/" + name].version).join(" "));')"
+          read -r -a peers <<< "$peer_specs"
+          npm install --prefix "$consumer" --engine-strict --ignore-scripts --no-audit --no-fund --no-package-lock "$SDK_TARBALL" "${peers[@]}"
+          cd "$consumer"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { createRequire } from 'node:module';
+          import { createPayPalClient } from '@biggora/paypal';
+          import { PayPalModule } from '@biggora/paypal/nestjs';
+
+          const require = createRequire(import.meta.url);
+          assert.equal(typeof createPayPalClient, 'function');
+          assert.equal(typeof PayPalModule, 'function');
+          assert.equal(typeof require('@biggora/paypal').createPayPalClient, 'function');
+          assert.equal(typeof require('@biggora/paypal/nestjs').PayPalModule, 'function');
+          NODE
